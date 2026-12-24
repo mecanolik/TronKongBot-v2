@@ -10,7 +10,6 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,7 +22,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -31,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
-import java.util.Locale
+import kotlinx.serialization.json.Json
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -119,39 +117,6 @@ fun Splash(onDone: () -> Unit) {
 }
 
 @Composable
-fun ProfitChart(history: List<Double>) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var off by remember { mutableStateOf(Offset.Zero) }
-    Box(Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(16.dp))
-        .background(Color.Black.copy(alpha = 0.35f))
-        .pointerInput(Unit) {
-            detectTransformGestures { _, pan, zoom, _ ->
-                scale = (scale * zoom).coerceIn(1f, 8f)
-                off = Offset(off.x + pan.x, off.y)
-            }
-        }) {
-        Canvas(Modifier.fillMaxSize()) {
-            if (history.size < 2) {
-                drawLine(Cyan, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 2f)
-                return@Canvas
-            }
-            val mn = history.min()
-            val mx = history.max()
-            val range = if (mx - mn < 1e-9) 1.0 else mx - mn
-            val stepX = size.width / (history.size - 1) * scale
-            val path = Path()
-            history.forEachIndexed { i, v ->
-                val x = i * stepX + off.x
-                val y = size.height * (1f - ((v - mn) / range).toFloat() * 0.85f - 0.075f)
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            }
-            drawPath(path, Brush.horizontalGradient(listOf(Cyan, Purple, Pink)),
-                style = Stroke(3f, cap = StrokeCap.Round))
-        }
-    }
-}
-
-@Composable
 fun TronKongApp() {
     var splash by remember { mutableStateOf(true) }
     if (splash) { Splash { splash = false }; return }
@@ -167,7 +132,7 @@ fun TronKongApp() {
     var base by remember { mutableStateOf(l[1].toDoubleOrNull() ?: 0.0) }
     var stage by remember { mutableIntStateOf(l[2].toIntOrNull() ?: 0) }
     var stopped by remember { mutableStateOf(false) }
-    var msg by remember { mutableStateOf("") }
+    var scanResult by remember { mutableStateOf("") }
     val history = remember { mutableStateListOf<Double>() }
     LaunchedEffect(Unit) {
         l[6].split(",").filter { it.isNotBlank() }
@@ -175,115 +140,120 @@ fun TronKongApp() {
         if (history.isEmpty()) history.add(balance)
         if (base <= 0.0) base = balance * 0.005
     }
-    val webView = remember {
-        WebView(ctx).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            webViewClient = WebViewClient()
-            loadUrl("https://tronkong.live/")
-        }
-    }
-    fun saveAll() = store.save(balance, base, stage, tpTxt, slTxt, tgTxt, history.joinToString(","))
-    fun newCycle(b: Double) { base = b * 0.005; stage = 0 }
-    fun checkStop() {
-        val sl = slTxt.toDoubleOrNull()
-        val tp = tpTxt.toDoubleOrNull()
-        if (sl != null && balance <= sl) {
-            stopped = true; msg = if (en) "STOP LOSS hit" else "حد ضرر فعال شد"
-        }
-        if (tp != null && balance >= tp) {
-            stopped = true; msg = if (en) "TAKE PROFIT hit" else "حد سود فعال شد"
-        }
-    }
-    fun tryPlay(win: Boolean) {
-        if (stopped) return
-        val next = base * Mults[stage]
-        val sl = slTxt.toDoubleOrNull()
-        if (sl != null && balance - next < sl) {
-            stopped = true
-            msg = if (en) "Stopped: next bet breaks Stop Loss" else "توقف: شرط بعدی از حد ضرر رد می‌شود"
-            return
-        }
-        if (win) {
-            val profit = next * ((tgTxt.toDoubleOrNull() ?: 2.0) - 1.0)
-            balance += profit
-            newCycle(balance)
-            msg = if (en) "WIN +${String.format(Locale.US, "%.4f", profit)}"
-                else "برد +${String.format(Locale.US, "%.4f", profit)}"
-        } else {
-            balance -= next
-            stage += 1
-            if (stage >= 10) newCycle(balance)
-            msg = if (en) "LOSS" else "باخت"
-        }
-        history.add(balance)
-        saveAll()
-        checkStop()
-    }
-    val labels = if (en) listOf("Dashboard", "Balance", "Target multiplier",
-        "Take profit (balance)", "Stop loss (floor)", "Base bet", "Current stage",
-        "Reset strategy", "Browser", "Simulation only - no real bets are placed.",
-        "Profit / Loss chart", "WIN", "LOSS")
-    else listOf("داشبورد", "موجودی", "ضریب هدف", "حد سود (موجودی)", "حد ضرر (کف موجودی)",
-        "مبلغ پایه", "مرحله فعلی", "شروع مجدد استراتژی", "مرورگر",
-        "این نسخه صرفاً شبیه‌سازی است و شرط واقعی ثبت نمی‌کند.",
-        "نمودار سود و زیان", "برد", "باخت")
-    MaterialTheme(colorScheme = darkColorScheme(background = Bg, primary = Cyan, secondary = Purple)) {
+    
+    MaterialTheme(colorScheme = darkColorScheme(
+        background = Bg, primary = Cyan, secondary = Purple
+    )) {
         Box(Modifier.fillMaxSize()) {
             NeonBackground()
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("TRONKONG BOT", color = Cyan, fontSize = 22.sp, fontWeight = FontWeight.Black,
-                        style = TextStyle(shadow = Shadow(Cyan, blurRadius = 18f)))
-                    TextButton(onClick = { en = !en }) {
-                        Text(if (en) "فارسی" else "English", color = Pink)
-                    }
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("TRONKONG BOT", style = MaterialTheme.typography.headlineSmall, color = Cyan)
+                    TextButton(onClick = { en = !en }) { Text(if (en) "فارسی" else "English") }
                 }
-                Text(labels[0], color = Purple, fontWeight = FontWeight.Bold)
+                
                 GlassPanel {
-                    OutlinedTextField(balTxt, { balTxt = it }, label = { Text(labels[1]) }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(tgTxt, { tgTxt = it }, label = { Text(labels[2]) }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(tpTxt, { tpTxt = it }, label = { Text(labels[3]) }, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(slTxt, { slTxt = it }, label = { Text(labels[4]) }, modifier = Modifier.fillMaxWidth())
-                    Text("${labels[5]}: ${String.format(Locale.US, "%.6f", base)}", color = Cyan)
-                    Text("${labels[6]}: ${min(stage + 1, 10)} / 10", color = Color.White)
-                    Text("x ${Mults.joinToString(", ")}", color = Color.LightGray, fontSize = 12.sp)
-                    if (msg.isNotEmpty()) Text(msg, color = Orange)
-                    if (stopped) Text(if (en) "STRATEGY STOPPED" else "استراتژی متوقف شد",
-                        color = Pink, fontWeight = FontWeight.Bold)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { tryPlay(true) }, modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B5E20))) {
-                            Text(labels[11])
-                        }
-                        Button(onClick = { tryPlay(false) }, modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7F1D1D))) {
-                            Text(labels[12])
-                        }
-                    }
+                    Text(if (en) "Strategy Settings" else "تنظیمات استراتژی", color = Purple, style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(balTxt, { balTxt = it }, label = { Text(if (en) "Balance" else "موجودی") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(tgTxt, { tgTxt = it }, label = { Text(if (en) "Target Multiplier" else "ضریب هدف") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(tpTxt, { tpTxt = it }, label = { Text(if (en) "Take Profit (%)" else "حد سود (%)") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(slTxt, { slTxt = it }, label = { Text(if (en) "Stop Loss (%)" else "حد ضرر (%)") }, modifier = Modifier.fillMaxWidth())
+                    Text("${if (en) "Base bet" else "مبلغ پایه"}: ${"%.6f".format(Locale.US, base)}", color = Cyan)
+                    Text("${if (en) "Current stage" else "مرحله فعلی"}: ${stage + 1} / 10", color = Color.White)
+                    Text("Stage multipliers: ${Mults.joinToString(" - ")}", color = Color.LightGray)
                     Button(onClick = {
-                        balance = balTxt.toDoubleOrNull() ?: balance
-                        newCycle(balance)
+                        val b = balTxt.toDoubleOrNull() ?: 0.0
+                        balance = b
+                        base = b * 0.005
+                        stage = 0
                         stopped = false
-                        msg = ""
-                        if (history.isEmpty()) history.add(balance)
-                        saveAll()
-                    }, modifier = Modifier.fillMaxWidth()) { Text(labels[7]) }
+                        store.save(balance, base, stage, tpTxt, slTxt, tgTxt, history.joinToString(","))
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (en) "Reset Strategy" else "شروع مجدد استراتژی")
+                    }
                 }
+                
                 GlassPanel {
-                    Text(labels[10], color = Purple, fontWeight = FontWeight.Bold)
-                    Text(if (en) "Pinch to zoom, drag to pan" else "دو انگشت برای بزرگ‌نمایی، کشیدن برای جابه‌جایی",
-                        color = Color.LightGray, fontSize = 12.sp)
-                    ProfitChart(history.toList())
+                    Text(if (en) "Page Scanner" else "اسکنر صفحه", color = Purple, style = MaterialTheme.typography.titleMedium)
+                    Text(if (en) "Scanning page elements..." else "در حال اسکن عناصر صفحه...", color = Cyan)
+                    Text(scanResult, color = Color.White, modifier = Modifier.fillMaxWidth().background(Color.Black.copy(alpha=0.2f)).padding(8.dp))
                 }
+                
                 GlassPanel {
-                    Text(labels[8], color = Purple, fontWeight = FontWeight.Bold)
-                    AndroidView(factory = { webView }, modifier = Modifier.fillMaxWidth().height(420.dp))
+                    Text(if (en) "Browser" else "مرورگر", color = Purple, style = MaterialTheme.typography.titleMedium)
+                    AndroidView(
+                        modifier = Modifier.fillMaxWidth().height(440.dp),
+                        factory = { context ->
+                            WebView(context).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        // تزریق اسکریپت اسکنر بعد از لود کامل صفحه
+                                        val scanScript = """
+                                            (function() {
+                                                const result = {
+                                                    buttons: [],
+                                                    inputs: [],
+                                                    texts: []
+                                                };
+                                                
+                                                // اسکن دکمه‌ها
+                                                document.querySelectorAll('button').forEach(b => {
+                                                    result.buttons.push({
+                                                        text: b.innerText.trim().substring(0, 30),
+                                                        id: b.id || '',
+                                                        className: b.className || '',
+                                                        disabled: b.disabled || false
+                                                    });
+                                                });
+                                                
+                                                // اسکن فیلدهای ورودی
+                                                document.querySelectorAll('input').forEach(i => {
+                                                    result.inputs.push({
+                                                        type: i.type || '',
+                                                        id: i.id || '',
+                                                        className: i.className || '',
+                                                        value: i.value || '',
+                                                        placeholder: i.placeholder || ''
+                                                    });
+                                                });
+                                                
+                                                // اسکن متن‌های مهم
+                                                document.querySelectorAll('div, span, p').forEach(t => {
+                                                    if (t.className.includes('balance') || t.className.includes('result') || t.className.includes('multiplier')) {
+                                                        result.texts.push({
+                                                            text: t.innerText.trim().substring(0, 50),
+                                                            className: t.className || ''
+                                                        });
+                                                    }
+                                                });
+                                                
+                                                Android.reportElements(JSON.stringify(result));
+                                            })();
+                                        """.trimIndent()
+                                        evaluateJavascript(scanScript, null)
+                                    }
+                                }
+                                addJavascriptInterface(object {
+                                    @android.webkit.JavascriptInterface
+                                    fun reportElements(json: String) {
+                                        runOnUiThread {
+                                            scanResult = json
+                                        }
+                                    }
+                                }, "Android")
+                                loadUrl("https://tronkong.live/limbo")
+                            }
+                        }
+                    )
                 }
-                Text(labels[9], color = Yellow, fontSize = 12.sp)
-                Spacer(Modifier.height(30.dp))
+                
+                Text(if (en) "Experimental version - Scanning only" else "نسخه آزمایشی - فقط اسکن عناصر", 
+                    color = Orange, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
