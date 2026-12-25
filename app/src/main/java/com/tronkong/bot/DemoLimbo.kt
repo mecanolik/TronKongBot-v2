@@ -5,9 +5,21 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.graphics.Paint as NativePaint
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,9 +29,11 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -28,6 +42,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Divider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -47,10 +63,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -60,6 +78,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,8 +96,11 @@ import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.cos
+import kotlin.math.sin
 
 private val stageFactors = listOf(1, 1, 1, 1, 2, 2, 4, 4, 8, 8)
+private val defaultStagePercents = stageFactors.map { it * 100.0 }
 private val chartFrames = listOf(1, 5, 15, 50, 100, 500, 1500, 3000)
 private const val ALL_FRAMES = -1
 private const val INITIAL_DEMO_BANKROLL = 100.0
@@ -150,13 +172,30 @@ private class DemoStore(context: Context) {
     fun loadTakeProfit() = prefs.getString("take_profit", "105") ?: "105"
     fun loadStopLoss() = prefs.getString("stop_loss", "90") ?: "90"
     fun loadLightTheme() = prefs.getBoolean("light_theme", false)
+    fun loadLanguage() = prefs.getString("language", "fa") ?: "fa"
+    fun loadStagePercents(): List<Double> {
+        val saved = prefs.getString("stage_percents", null)
+            ?.split(",")
+            ?.mapNotNull { it.toDoubleOrNull()?.takeIf(Double::isFinite) }
+            .orEmpty()
+        return if (saved.isEmpty()) defaultStagePercents else saved
+    }
 
-    fun saveSettings(target: String, takeProfit: String, stopLoss: String, lightTheme: Boolean) {
+    fun saveSettings(
+        target: String,
+        takeProfit: String,
+        stopLoss: String,
+        lightTheme: Boolean,
+        language: String,
+        stagePercents: List<Double>
+    ) {
         prefs.edit()
             .putString("target", target)
             .putString("take_profit", takeProfit)
             .putString("stop_loss", stopLoss)
             .putBoolean("light_theme", lightTheme)
+            .putString("language", language)
+            .putString("stage_percents", stagePercents.joinToString(","))
             .apply()
     }
 
@@ -278,7 +317,7 @@ fun DemoLimboApp() {
     val seed = remember { store.seed() }
     val paletteState = remember { mutableStateOf(if (store.loadLightTheme()) lightPalette else darkPalette) }
     val palette = paletteState.value
-    val english = remember { mutableStateOf(false) }
+    val language = remember { mutableStateOf(store.loadLanguage()) }
     val targetText = remember { mutableStateOf(store.loadTarget()) }
     val takeProfitText = remember { mutableStateOf(store.loadTakeProfit()) }
     val stopLossText = remember { mutableStateOf(store.loadStopLoss()) }
@@ -287,19 +326,48 @@ fun DemoLimboApp() {
     val stage = remember { mutableIntStateOf(store.loadStage()) }
     val nonce = remember { mutableStateOf(store.loadNonce()) }
     val history = remember { mutableStateListOf<BetRecord>().apply { addAll(store.loadHistory()) } }
+    val strategyPercents = remember {
+        mutableStateListOf<Double>().apply {
+            addAll(store.loadStagePercents().take(50).ifEmpty { defaultStagePercents })
+        }
+    }
     val autoRunning = remember { mutableStateOf(false) }
     val lineChart = remember { mutableStateOf(true) }
     val selectedFrame = remember { mutableIntStateOf(100) }
     val chartOffset = remember { mutableIntStateOf(0) }
     val statusText = remember { mutableStateOf("") }
     val showResetDialog = remember { mutableStateOf(false) }
+    val showStrategyDialog = remember { mutableStateOf(false) }
+    val showDrawer = remember { mutableStateOf(false) }
+    val route = remember { mutableStateOf("dashboard") }
+    val stageCountText = remember { mutableStateOf(strategyPercents.size.toString()) }
+    val splashVisible = remember { mutableStateOf(true) }
 
-    val en = english.value
+    val en = language.value == "en"
     val light = palette == lightPalette
 
+    LaunchedEffect(Unit) {
+        delay(5_000)
+        splashVisible.value = false
+    }
+
     fun saveState() {
-        store.saveSettings(targetText.value, takeProfitText.value, stopLossText.value, light)
+        store.saveSettings(
+            targetText.value, takeProfitText.value, stopLossText.value,
+            paletteState.value == lightPalette, language.value, strategyPercents
+        )
         store.saveGame(balance.value, baseBet.value, stage.intValue, nonce.value)
+    }
+
+    fun resizeStrategy(count: Int) {
+        val safeCount = count.coerceIn(1, 50)
+        while (strategyPercents.size < safeCount) {
+            strategyPercents.add(defaultStagePercents.getOrElse(strategyPercents.size) { 100.0 })
+        }
+        while (strategyPercents.size > safeCount) strategyPercents.removeAt(strategyPercents.lastIndex)
+        stageCountText.value = safeCount.toString()
+        if (stage.intValue >= safeCount) stage.intValue = 0
+        saveState()
     }
 
     fun stopFor(message: String): Boolean {
@@ -329,8 +397,11 @@ fun DemoLimboApp() {
 
         val originalStage = stage.intValue
         val balanceBefore = balance.value
-        val factor = stageFactors[originalStage]
-        val requestedWager = baseBet.value * factor
+        val percent = strategyPercents.getOrElse(originalStage) { 100.0 }
+        if (!percent.isFinite() || percent <= 0.0) {
+            return stopFor(if (en) "Every stage needs a stake increase greater than 0%." else "برای هر مرحله درصد شرط باید بیشتر از صفر باشد.")
+        }
+        val requestedWager = baseBet.value * percent / 100.0
         if (!requestedWager.isFinite() || requestedWager <= 0.0 || balance.value <= 0.0) {
             return stopFor(if (en) "Invalid stake or empty demo balance." else "مبلغ شرط نامعتبر است یا موجودی دمو تمام شده.")
         }
@@ -350,7 +421,7 @@ fun DemoLimboApp() {
         if (won) {
             nextStage = 0
             nextBase = newBalance * 0.005
-        } else if (originalStage == stageFactors.lastIndex) {
+        } else if (originalStage == strategyPercents.lastIndex) {
             nextStage = 0
             nextBase = newBalance * 0.005
         } else {
@@ -400,8 +471,12 @@ fun DemoLimboApp() {
         return false
     }
 
-    LaunchedEffect(autoRunning.value) {
+    LaunchedEffect(autoRunning.value, route.value) {
         while (autoRunning.value) {
+            if (route.value != "dashboard") {
+                autoRunning.value = false
+                break
+            }
             if (placeDemoBet()) break
             delay(700)
         }
@@ -447,200 +522,232 @@ fun DemoLimboApp() {
                 )
             )
         ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            listOf(palette.background, palette.secondary.copy(alpha = if (light) 0.08f else 0.16f), palette.background)
-                        )
-                    )
-            ) {
-                Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+            Box(Modifier.fillMaxSize()) {
+                if (splashVisible.value) {
+                    MecanoliKLaunchScreen(palette)
+                } else {
+                    AnimatedBackdrop(palette)
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column {
-                            Text("TRONKONG LIMBO", color = palette.accent, style = MaterialTheme.typography.headlineSmall)
-                            Text(if (en) "OFFLINE DEMO • NO REAL MONEY" else "شبیه‌ساز آفلاین • بدون پول واقعی", color = palette.muted, fontSize = 11.sp)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { english.value = !en }) {
-                                Text(if (en) "فارسی" else "EN", color = palette.accent)
-                            }
-                            TextButton(onClick = {
-                                paletteState.value = if (light) darkPalette else lightPalette
-                                store.saveSettings(targetText.value, takeProfitText.value, stopLossText.value, !light)
-                            }) {
-                                Text(if (light) "☾" else "☼", color = palette.secondary, fontSize = 20.sp)
-                            }
-                        }
-                    }
-
-                    GlassCard(palette) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column {
-                                Text(if (en) "Demo bankroll" else "سرمایهٔ دمو", color = palette.muted, fontSize = 13.sp)
-                                Text("\$" + formatMoney(balance.value), color = palette.text, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(if (en) "GLOBAL NONCE" else "نانس کل", color = palette.muted, fontSize = 11.sp)
-                                Text("#${nonce.value}", color = palette.accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        Divider(color = palette.grid)
-                        Text(
-                            "${if (en) "Current stage" else "مرحلهٔ فعلی"}: ${stage.intValue + 1}/10   •   ${if (en) "Base" else "پایه"} \$${formatMoney(baseBet.value)}   •   ×${stageFactors[stage.intValue]}",
-                            color = palette.secondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    GlassCard(palette) {
-                        SectionTitle(if (en) "Strategy & limits" else "استراتژی و حدها", palette)
-                        NumberInput(
-                            value = targetText.value,
-                            onValueChange = { targetText.value = it; saveState() },
-                            label = if (en) "Target multiplier (x)" else "ضریب هدف (×)"
-                        )
-                        NumberInput(
-                            value = takeProfitText.value,
-                            onValueChange = { takeProfitText.value = it; saveState() },
-                            label = if (en) "Take-profit balance (\$, 0 = off)" else "موجودی حد سود (\$، صفر = خاموش)"
-                        )
-                        NumberInput(
-                            value = stopLossText.value,
-                            onValueChange = { stopLossText.value = it; saveState() },
-                            label = if (en) "Stop-loss balance (\$, 0 = off)" else "موجودی حد ضرر (\$، صفر = خاموش)"
-                        )
-                        Text(
-                            if (en) "Stake schedule: ${stageFactors.joinToString(" / ") { "${it}x" }}"
-                            else "ضرایب مراحل: ${stageFactors.joinToString(" / ") { "${it}×" }}",
-                            color = palette.muted,
-                            fontSize = 12.sp
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    statusText.value = ""
-                                    autoRunning.value = !autoRunning.value
-                                },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (autoRunning.value) palette.loss else palette.accent,
-                                    contentColor = if (autoRunning.value) Color.White else if (light) Color.White else Color(0xFF071018)
-                                )
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    if (autoRunning.value) {
-                                        if (en) "Stop auto" else "توقف خودکار"
-                                    } else {
-                                        if (en) "Start auto demo" else "شروع شرط خودکار دمو"
-                                    },
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            TextButton(onClick = { showResetDialog.value = true }) {
-                                Text(if (en) "Reset" else "بازنشانی", color = palette.secondary)
+                                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                                    Text("TRONKONG LIMBO", color = palette.accent, style = MaterialTheme.typography.headlineSmall)
+                                    Text(if (en) "OFFLINE DEMO • NO REAL MONEY" else "شبیه‌ساز آفلاین • بدون پول واقعی", color = palette.muted, fontSize = 11.sp)
+                                }
+                                TextButton(onClick = { showDrawer.value = true }) {
+                                    Text("☰", color = palette.accent, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
-                        if (statusText.value.isNotBlank()) {
-                            Text(statusText.value, color = palette.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
 
-                    GlassCard(palette) {
-                        SectionTitle(if (en) "Balance chart" else "نمودار سرمایه", palette)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = lineChart.value,
-                                onClick = { lineChart.value = true },
-                                label = { Text(if (en) "Line" else "خطی") }
+                        if (route.value == "settings") {
+                            SettingsScreen(
+                                en = en,
+                                palette = palette,
+                                language = language.value,
+                                targetText = targetText.value,
+                                takeProfitText = takeProfitText.value,
+                                stopLossText = stopLossText.value,
+                                onLanguageChange = {
+                                    language.value = it
+                                    saveState()
+                                },
+                                onTargetChange = { targetText.value = it; saveState() },
+                                onTakeProfitChange = { takeProfitText.value = it; saveState() },
+                                onStopLossChange = { stopLossText.value = it; saveState() },
+                                onThemeChange = {
+                                    paletteState.value = if (it) lightPalette else darkPalette
+                                    saveState()
+                                }
                             )
-                            FilterChip(
-                                selected = !lineChart.value,
-                                onClick = { lineChart.value = false },
-                                label = { Text(if (en) "Candles" else "کندل") }
-                            )
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            (chartFrames + ALL_FRAMES).forEach { frame ->
-                                FilterChip(
-                                    selected = selectedFrame.intValue == frame,
-                                    onClick = { selectedFrame.intValue = frame; chartOffset.intValue = 0 },
-                                    label = { Text(if (frame == ALL_FRAMES) "All" else frame.toString(), fontSize = 11.sp) }
-                                )
-                            }
-                        }
-                        Text(
-                            if (en) "Drag horizontally to inspect earlier bets." else "برای دیدن شرط‌های قدیمی‌تر، نمودار را افقی بکش.",
-                            color = palette.muted,
-                            fontSize = 11.sp
-                        )
-                        BalanceChart(
-                            records = history,
-                            frame = selectedFrame.intValue,
-                            offset = chartOffset.intValue,
-                            onOffsetChange = { chartOffset.intValue = it },
-                            lineMode = lineChart.value,
-                            palette = palette
-                        )
-                        Text(
-                            if (en) "Vertical axis: demo balance • Horizontal axis: global bet nonce"
-                            else "محور عمودی: سرمایهٔ دمو • محور افقی: نانس کل شرط",
-                            color = palette.muted,
-                            fontSize = 11.sp
-                        )
-                    }
-
-                    GlassCard(palette) {
-                        SectionTitle(if (en) "Bet history" else "تاریخچهٔ شرط‌ها", palette)
-                        if (history.isEmpty()) {
-                            Text(if (en) "No demo bets yet." else "هنوز شرط دمو ثبت نشده است.", color = palette.muted)
                         } else {
-                            history.asReversed().take(100).forEach { record ->
-                                HistoryRow(record, en, palette)
-                                Divider(color = palette.grid.copy(alpha = 0.6f))
-                            }
-                            if (history.size > 100) {
+                            GlassCard(palette) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column {
+                                        Text(if (en) "Demo bankroll" else "سرمایهٔ دمو", color = palette.muted, fontSize = 13.sp)
+                                        Text("\$" + formatMoney(balance.value), color = palette.text, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(if (en) "GLOBAL NONCE" else "نانس کل", color = palette.muted, fontSize = 11.sp)
+                                        Text("#${nonce.value}", color = palette.accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Divider(color = palette.grid)
                                 Text(
-                                    if (en) "Showing the latest 100 of ${history.size} records." else "۱۰۰ مورد آخر از ${history.size} شرط نمایش داده شده.",
+                                    "${if (en) "Current stage" else "مرحلهٔ فعلی"}: ${stage.intValue + 1}/${strategyPercents.size}   •   ${if (en) "Base" else "پایه"} \$${formatMoney(baseBet.value)}   •   ${strategyPercents.getOrElse(stage.intValue) { 100.0 }}%",
+                                    color = palette.secondary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { showStrategyDialog.value = true },
+                                        modifier = Modifier.weight(1f),
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.secondary, contentColor = Color.White)
+                                    ) {
+                                        Text(if (en) "Advanced strategy" else "تنظیمات پیشرفتهٔ استراتژی", fontWeight = FontWeight.Bold)
+                                    }
+                                    TextButton(onClick = { showResetDialog.value = true }) {
+                                        Text(if (en) "Reset" else "بازنشانی", color = palette.secondary)
+                                    }
+                                }
+                            }
+
+                            GlassCard(palette) {
+                                SectionTitle(if (en) "Demo controls" else "کنترل بازی دمو", palette)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            statusText.value = ""
+                                            autoRunning.value = !autoRunning.value
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (autoRunning.value) palette.loss else palette.accent,
+                                            contentColor = if (autoRunning.value || light) Color.White else Color(0xFF071018)
+                                        )
+                                    ) {
+                                        Text(
+                                            if (autoRunning.value) {
+                                                if (en) "Stop auto" else "توقف خودکار"
+                                            } else {
+                                                if (en) "Start auto demo" else "شروع شرط خودکار دمو"
+                                            },
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { placeDemoBet() },
+                                        modifier = Modifier.weight(1f),
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent.copy(alpha = 0.78f))
+                                    ) { Text(if (en) "Single bet" else "یک شرط", color = Color.White) }
+                                }
+                                if (statusText.value.isNotBlank()) {
+                                    Text(statusText.value, color = palette.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+
+                            GlassCard(palette) {
+                                SectionTitle(if (en) "Balance chart" else "نمودار سرمایه", palette)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = lineChart.value, onClick = { lineChart.value = true }, label = { Text(if (en) "Line" else "خطی") })
+                                    FilterChip(selected = !lineChart.value, onClick = { lineChart.value = false }, label = { Text(if (en) "Candles" else "کندل") })
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    (chartFrames + ALL_FRAMES).forEach { frame ->
+                                        FilterChip(
+                                            selected = selectedFrame.intValue == frame,
+                                            onClick = { selectedFrame.intValue = frame; chartOffset.intValue = 0 },
+                                            label = { Text(if (frame == ALL_FRAMES) if (en) "All" else "همه" else frame.toString(), fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                                Text(if (en) "Drag horizontally to inspect earlier bets." else "برای دیدن شرط‌های قدیمی‌تر، نمودار را افقی بکش.", color = palette.muted, fontSize = 11.sp)
+                                BalanceChart(
+                                    records = history,
+                                    frame = selectedFrame.intValue,
+                                    offset = chartOffset.intValue,
+                                    onOffsetChange = { chartOffset.intValue = it },
+                                    lineMode = lineChart.value,
+                                    palette = palette,
+                                    english = en
+                                )
+                                Text(
+                                    if (en) "Vertical axis: demo balance • Horizontal axis: global bet nonce"
+                                    else "محور عمودی: سرمایهٔ دمو • محور افقی: نانس کل شرط",
                                     color = palette.muted,
                                     fontSize = 11.sp
                                 )
                             }
+
+                            GlassCard(palette) {
+                                SectionTitle(if (en) "Bet history" else "تاریخچهٔ شرط‌ها", palette)
+                                if (history.isEmpty()) {
+                                    Text(if (en) "No demo bets yet." else "هنوز شرط دمو ثبت نشده است.", color = palette.muted)
+                                } else {
+                                    history.asReversed().take(100).forEach { record ->
+                                        HistoryRow(record, en, palette)
+                                        Divider(color = palette.grid.copy(alpha = 0.6f))
+                                    }
+                                    if (history.size > 100) {
+                                        Text(
+                                            if (en) "Showing the latest 100 of ${history.size} records." else "۱۰۰ مورد آخر از ${history.size} شرط نمایش داده شده.",
+                                            color = palette.muted,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+
+                            GlassCard(palette) {
+                                SectionTitle(if (en) "Demo fairness seed" else "Seed بازی دمو", palette)
+                                Text(if (en) "Local demo seed" else "Seed محلی دمو", color = palette.muted, fontSize = 12.sp)
+                                Text(seed.chunked(8).joinToString(" "), color = palette.accent, fontSize = 10.sp, lineHeight = 15.sp)
+                                Text(if (en) "SHA-256 commitment" else "هش تعهد SHA-256", color = palette.muted, fontSize = 12.sp)
+                                Text(store.commitment(seed).chunked(8).joinToString(" "), color = palette.accent, fontSize = 10.sp, lineHeight = 15.sp)
+                            }
                         }
+                        Spacer(Modifier.height(12.dp))
                     }
 
-                    GlassCard(palette) {
-                        SectionTitle(if (en) "Demo fairness seed" else "Seed بازی دمو", palette)
-                        Text(if (en) "Local demo seed" else "Seed محلی دمو", color = palette.muted, fontSize = 12.sp)
-                        Text(seed.chunked(8).joinToString(" "), color = palette.accent, fontSize = 10.sp, lineHeight = 15.sp)
-                        Text(if (en) "SHA-256 commitment" else "هش تعهد SHA-256", color = palette.muted, fontSize = 12.sp)
-                        Text(store.commitment(seed).chunked(8).joinToString(" "), color = palette.accent, fontSize = 10.sp, lineHeight = 15.sp)
-                        Text(
-                            if (en) "This offline demo uses a locally generated seed and HMAC-SHA256. It is not connected to any website and has no real-money betting."
-                            else "این شبیه‌ساز آفلاین از seed محلی و HMAC-SHA256 استفاده می‌کند؛ به هیچ سایتی وصل نیست و شرط واقعی ندارد.",
-                            color = palette.muted,
-                            fontSize = 11.sp
+                    AnimatedVisibility(
+                        visible = showDrawer.value,
+                        enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+                        exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut()
+                    ) {
+                        AppDrawer(
+                            en = en,
+                            palette = palette,
+                            onDismiss = { showDrawer.value = false },
+                            onDashboard = {
+                                autoRunning.value = false
+                                route.value = "dashboard"
+                                showDrawer.value = false
+                            },
+                            onSettings = {
+                                autoRunning.value = false
+                                route.value = "settings"
+                                showDrawer.value = false
+                            },
+                            onExit = {
+                                (context as? androidx.activity.ComponentActivity)?.finish()
+                            }
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
                 }
             }
         }
     }
 
-    if (showResetDialog.value) {
+    if (!splashVisible.value && showStrategyDialog.value) {
+        StrategyDialog(
+            en = en,
+            palette = palette,
+            countText = stageCountText.value,
+            percentages = strategyPercents.toList(),
+            onCountTextChange = { if (it.length <= 2 && it.all(Char::isDigit)) stageCountText.value = it },
+            onApplyCount = { stageCountText.value.toIntOrNull()?.let(::resizeStrategy) },
+            onPercentageChange = { index, text ->
+                text.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let { value ->
+                    strategyPercents[index] = value
+                    saveState()
+                }
+            },
+            onDismiss = { showStrategyDialog.value = false }
+        )
+    }
+
+    if (!splashVisible.value && showResetDialog.value) {
         AlertDialog(
             onDismissRequest = { showResetDialog.value = false },
             title = { Text(if (en) "Reset demo" else "بازنشانی دمو") },
@@ -670,9 +777,310 @@ fun DemoLimboApp() {
 }
 
 @Composable
+private fun MecanoliKLaunchScreen(palette: Palette) {
+    val backgroundRay = remember { Animatable(-0.2f) }
+    val logoAlpha = remember { Animatable(0f) }
+    val reflection = remember { Animatable(-0.2f) }
+
+    LaunchedEffect(Unit) {
+        backgroundRay.animateTo(1.2f, tween(1900, easing = LinearEasing))
+        logoAlpha.animateTo(1f, tween(1100))
+        reflection.animateTo(1.2f, tween(1200, easing = LinearEasing))
+    }
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val x = size.width * backgroundRay.value
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color(0x22FFB300),
+                        Color(0x66FFD36A),
+                        Color(0x22FF8F00),
+                        Color.Transparent
+                    ),
+                    start = Offset(x - size.height, 0f),
+                    end = Offset(x + size.height, size.height)
+                ),
+                start = Offset(x - size.height, 0f),
+                end = Offset(x + size.height, size.height),
+                strokeWidth = size.width * 0.42f
+            )
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    "MECANOLIK",
+                    color = Color(0xFF8A4F14).copy(alpha = logoAlpha.value),
+                    fontSize = 34.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 4.sp,
+                    style = TextStyle(shadow = Shadow(Color(0xFFFF8F00).copy(alpha = logoAlpha.value * 0.9f), blurRadius = 34f))
+                )
+                Canvas(Modifier.fillMaxWidth().height(64.dp)) {
+                    val x = size.width * reflection.value
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            listOf(Color.Transparent, Color.White.copy(alpha = 0.20f), Color.Transparent),
+                            startX = x - 80f,
+                            endX = x + 80f
+                        ),
+                        start = Offset(x - 70f, size.height / 2f),
+                        end = Offset(x + 70f, size.height / 2f),
+                        strokeWidth = 3.dp.toPx()
+                    )
+                }
+            }
+            Spacer(Modifier.height(9.dp))
+            Text(
+                "TRONKONG LIMBO",
+                color = Color(0xFFB88447).copy(alpha = logoAlpha.value * 0.75f),
+                fontSize = 12.sp,
+                letterSpacing = 3.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnimatedBackdrop(palette: Palette) {
+    val transition = rememberInfiniteTransition(label = "dashboard-backdrop")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(16000, easing = LinearEasing)),
+        label = "backdrop-phase"
+    )
+    Canvas(Modifier.fillMaxSize()) {
+        drawRect(palette.background)
+        val colors = if (palette == lightPalette) {
+            listOf(Color(0xFF8AD8FF), Color(0xFFD8B8FF), Color(0xFFFFD3AF))
+        } else {
+            listOf(Color(0xFF153C62), Color(0xFF382052), Color(0xFF542849))
+        }
+        val centers = listOf(
+            Offset(size.width * (0.25f + 0.16f * sin(phase)), size.height * (0.23f + 0.12f * cos(phase))),
+            Offset(size.width * (0.75f + 0.14f * cos(phase * 0.8f)), size.height * (0.50f + 0.16f * sin(phase * 0.8f))),
+            Offset(size.width * (0.44f + 0.17f * sin(phase * 0.6f + 2f)), size.height * (0.82f + 0.08f * cos(phase)))
+        )
+        centers.forEachIndexed { index, center ->
+            val radius = size.maxDimension * 0.62f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(colors[index].copy(alpha = if (palette == lightPalette) 0.27f else 0.31f), Color.Transparent),
+                    center = center,
+                    radius = radius
+                ),
+                radius = radius,
+                center = center
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppDrawer(
+    en: Boolean,
+    palette: Palette,
+    onDismiss: () -> Unit,
+    onDashboard: () -> Unit,
+    onSettings: () -> Unit,
+    onExit: () -> Unit
+) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.48f)).clickable(onClick = onDismiss)) {
+        Column(
+            Modifier.align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(292.dp)
+                .shadow(24.dp, RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp))
+                .clip(RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp))
+                .background(palette.card)
+                .border(1.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp))
+                .clickable(onClick = {})
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(if (en) "MENU" else "منوی برنامه", color = palette.accent, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+            Divider(color = palette.grid)
+            DrawerButton(if (en) "Dashboard" else "داشبورد", palette, onDashboard)
+            DrawerButton(if (en) "Settings" else "تنظیمات", palette, onSettings)
+            Spacer(Modifier.weight(1f))
+            DrawerButton(if (en) "Exit" else "خروج", palette.copy(accent = palette.loss, secondary = palette.loss), onExit)
+        }
+    }
+}
+
+@Composable
+private fun DrawerButton(label: String, palette: Palette, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(16.dp), spotColor = palette.accent.copy(alpha = 0.25f)),
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = palette.card.copy(alpha = 0.96f), contentColor = palette.text)
+    ) {
+        Text(label, modifier = Modifier.fillMaxWidth(), fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    en: Boolean,
+    palette: Palette,
+    language: String,
+    targetText: String,
+    takeProfitText: String,
+    stopLossText: String,
+    onLanguageChange: (String) -> Unit,
+    onTargetChange: (String) -> Unit,
+    onTakeProfitChange: (String) -> Unit,
+    onStopLossChange: (String) -> Unit,
+    onThemeChange: (Boolean) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        GlassCard(palette) {
+            SectionTitle(if (en) "Language" else "زبان برنامه", palette)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = language == "fa", onClick = { onLanguageChange("fa") }, label = { Text("فارسی") })
+                FilterChip(selected = language == "en", onClick = { onLanguageChange("en") }, label = { Text("English") })
+            }
+        }
+        GlassCard(palette) {
+            SectionTitle(if (en) "General appearance" else "تنظیمات کلی و ظاهر", palette)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = palette == darkPalette, onClick = { onThemeChange(false) }, label = { Text(if (en) "Dark theme" else "تم تیره") })
+                FilterChip(selected = palette == lightPalette, onClick = { onThemeChange(true) }, label = { Text(if (en) "Light theme" else "تم روشن") })
+            }
+        }
+        GlassCard(palette) {
+            SectionTitle(if (en) "Game limits" else "تنظیمات بازی دمو", palette)
+            NumberInput(
+                targetText,
+                onTargetChange,
+                if (en) "Target multiplier (x)" else "ضریب هدف (×)"
+            )
+            NumberInput(
+                takeProfitText,
+                onTakeProfitChange,
+                if (en) "Take-profit balance ($, 0 = off)" else "موجودی حد سود ($، صفر = خاموش)"
+            )
+            NumberInput(
+                stopLossText,
+                onStopLossChange,
+                if (en) "Stop-loss balance ($, 0 = off)" else "موجودی حد ضرر ($، صفر = خاموش)"
+            )
+            Text(
+                if (en) "These limits apply only to the simulated demo balance." else "این حدها فقط روی موجودی شبیه‌سازی‌شدهٔ دمو اعمال می‌شوند.",
+                color = palette.muted,
+                fontSize = 12.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun StrategyDialog(
+    en: Boolean,
+    palette: Palette,
+    countText: String,
+    percentages: List<Double>,
+    onCountTextChange: (String) -> Unit,
+    onApplyCount: () -> Unit,
+    onPercentageChange: (Int, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (en) "Advanced strategy" else "تنظیمات پیشرفتهٔ استراتژی") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().height(480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NumberInput(
+                    countText,
+                    onCountTextChange,
+                    if (en) "Number of stages (1-50)" else "تعداد مرحله (۱ تا ۵۰)"
+                )
+                Button(
+                    onClick = onApplyCount,
+                    modifier = Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(14.dp), spotColor = palette.accent.copy(alpha = 0.24f)),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.secondary)
+                ) { Text(if (en) "Apply stage count" else "اعمال تعداد مرحله", color = Color.White) }
+                Text(
+                    if (en) "Each percentage is applied to the cycle's base stake." else "درصد هر مرحله نسبت به مبلغ پایهٔ چرخه محاسبه می‌شود.",
+                    color = palette.muted,
+                    fontSize = 12.sp
+                )
+                percentages.forEachIndexed { index, percent ->
+                    StagePercentDropdown(index, percent, en, palette) { onPercentageChange(index, it) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(if (en) "Done" else "تأیید", color = palette.accent) }
+        },
+        containerColor = palette.card,
+        titleContentColor = palette.text,
+        textContentColor = palette.muted
+    )
+}
+
+@Composable
+private fun StagePercentDropdown(
+    index: Int,
+    percent: Double,
+    en: Boolean,
+    palette: Palette,
+    onPercentChange: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var percentText by remember(index) { mutableStateOf(formatEditablePercent(percent)) }
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.card.copy(alpha = 0.84f))
+            .border(1.dp, palette.grid, RoundedCornerShape(14.dp))
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${if (en) "Stage" else "مرحله"} ${index + 1}",
+                color = palette.text,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text("${formatMoney(percent)}%  ${if (expanded) "⌃" else "⌄"}", color = palette.accent)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = {
+                    NumberInput(
+                        value = percentText,
+                        onValueChange = {
+                            percentText = it
+                            onPercentChange(it)
+                        },
+                        label = if (en) "Stake percentage (%)" else "درصد مبلغ شرط (%)"
+                    )
+                },
+                onClick = {}
+            )
+        }
+    }
+}
+
+private fun formatEditablePercent(value: Double): String =
+    if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
+
+@Composable
 private fun GlassCard(palette: Palette, content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.fillMaxWidth()
+            .shadow(12.dp, RoundedCornerShape(22.dp), ambientColor = palette.secondary.copy(alpha = 0.24f), spotColor = palette.accent.copy(alpha = 0.20f))
             .clip(RoundedCornerShape(22.dp))
             .background(palette.card)
             .border(
@@ -745,7 +1153,8 @@ private fun BalanceChart(
     offset: Int,
     onOffsetChange: (Int) -> Unit,
     lineMode: Boolean,
-    palette: Palette
+    palette: Palette,
+    english: Boolean
 ) {
     val stableRecords = records.toList()
     Canvas(
@@ -780,7 +1189,12 @@ private fun BalanceChart(
                 textSize = 13.sp.toPx()
                 isAntiAlias = true
             }
-            drawContext.canvas.nativeCanvas.drawText("No demo bets", left, size.height / 2f, paint)
+            drawContext.canvas.nativeCanvas.drawText(
+                if (english) "No demo bets" else "هنوز شرطی نیست",
+                left,
+                size.height / 2f,
+                paint
+            )
             return@Canvas
         }
 

@@ -12,6 +12,8 @@ An offline Android Limbo simulator. It does not open TronKong or any other websi
 - Persistent bet history with nonce, stage, timestamp, wager, target, result, profit/loss, and resulting balance.
 - Line and candlestick balance charts, selectable windows (`1`, `5`, `15`, `50`, `100`, `500`, `1500`, `3000`, `All`) and horizontal dragging to inspect earlier bets.
 - Persian/English labels and dark/light themes.
+- Five-second MECANOLIK animated splash, right-side slide-out navigation, and settings screen.
+- User-configurable strategy length (1-50 stages) with per-stage stake percentages based on the cycle base stake.
 
 ## Build on GitHub Actions
 
